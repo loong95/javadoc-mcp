@@ -9,17 +9,20 @@ const packageLock = JSON.parse(
   await readFile(new URL('../package-lock.json', import.meta.url), 'utf8')
 );
 
-test('release metadata stays aligned for version 1.0.5', async () => {
+test(`release metadata stays aligned for version ${packageJson.version}`, async () => {
   const changelog = await readFile(
     new URL('../CHANGELOG.md', import.meta.url),
     'utf8'
   );
+  const latestHeading = changelog.match(/^## (\S+)/m);
 
-  assert.equal(packageJson.version, '1.0.5');
-  assert.equal(packageLock.version, '1.0.5');
-  assert.equal(packageLock.packages[''].version, '1.0.5');
-  assert.match(changelog, /^## 1\.0\.5\b/m);
-  assert.match(changelog, /CLI/i);
-  assert.match(changelog, /符号链接|symlink/i);
-  assert.match(changelog, /npx/i);
+  assert.equal(packageLock.version, packageJson.version);
+  assert.equal(packageLock.packages[''].version, packageJson.version);
+
+  assert.ok(latestHeading, 'CHANGELOG should contain at least one version heading');
+  assert.equal(
+    latestHeading[1],
+    packageJson.version,
+    'the newest CHANGELOG entry should describe the version being released'
+  );
 });
