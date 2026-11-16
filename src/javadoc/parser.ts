@@ -93,7 +93,7 @@ export function parseClassPage(html: string): ClassDoc {
   const classContainer = findClassDescriptionContainer($);
 
   // 签名
-  const signatureEl = $("div.type-signature, pre.typeSignature, div.description pre").first();
+  const signatureEl = findTypeSignature($);
   const signature = signatureEl.text().trim() || "";
 
   // 推断 kind
@@ -108,21 +108,24 @@ export function parseClassPage(html: string): ClassDoc {
   const description = extractClassDescription($, classContainer);
   const classNotes = extractDocNotes($, classContainer);
 
-  // 继承链
-  const superClass = $("span.extends-implements, ul.inheritance")
-    .last()
-    .text()
-    .trim()
-    .replace(/^extends\s+/, "") || undefined;
+  // 继承链：优先从签名中的 extends/implements 子句解析。
+  // 不能用 ul.inheritance 的最后一个节点，它在旧版 JavaDoc 中就是当前类本身。
+  const hierarchyText =
+    $("span.extends-implements").first().text().trim() || signature;
+  const hierarchy = parseTypeHierarchy(hierarchyText);
+  const declaredInterfaces = extractInterfaceNotes($);
+  const superClass =
+    (kind === "class" || kind === "enum") && hierarchy.extends.length > 0
+      ? hierarchy.extends[0]
+      : undefined;
 
-  // 实现接口
-  const interfaces: string[] = [];
-  $("dt:contains('All Implemented Interfaces'), dt:contains('All Superinterfaces')")
-    .next("dd")
-    .find("a")
-    .each((_i, el) => {
-      interfaces.push($(el).text().trim());
-    });
+  // 实现接口（类）或父接口（接口）
+  const interfaces =
+    declaredInterfaces.length > 0
+      ? declaredInterfaces
+      : kind === "interface"
+        ? hierarchy.extends
+        : hierarchy.implements;
 
   // 提取摘要表
   const nestedClasses = parseSummaryTable($, "nested-class-summary", "Nested Class");
@@ -147,6 +150,156 @@ export function parseClassPage(html: string): ClassDoc {
     methods: methods.length > 0 ? methods : undefined,
     enumConstants: enumConstants.length > 0 ? enumConstants : undefined,
   };
+}
+
+function findTypeSignature(
+  $: cheerio.CheerioAPI
+): cheerio.Cheerio<AnyNode> {
+  const candidates = [
+    "div.type-signature",
+    "pre.typeSignature",
+    "div.description pre",
+    "pre",
+  ];
+
+  for (const selector of candidates) {
+    const element = $(selector).first();
+    if (element.length > 0) {
+      return element;
+    }
+  }
+
+  return $();
+}
+
+type TypeHierarchy = {
+  extends: string[];
+  implements: string[];
+};
+
+function isTypeNameBoundary(char: string | undefined): boolean {
+  return char === undefined || !/[A-Za-z0-9_$]/.test(char);
+}
+
+function splitTypeList(value: string): string[] {
+  const types: string[] = [];
+  let current = "";
+  let angleDepth = 0;
+
+  for (const char of value) {
+    if (char === "<") {
+      angleDepth += 1;
+    } else if (char === ">") {
+      angleDepth = Math.max(0, angleDepth - 1);
+    }
+
+    if (char === "," && angleDepth === 0) {
+      types.push(current);
+      current = "";
+      continue;
+    }
+
+    current += char;
+  }
+
+  types.push(current);
+  return types.map((type) => normalizeWhitespace(type)).filter(Boolean);
+}
+
+/**
+ * 从类型签名中提取 extends/implements 子句。
+ * 扫描时会跳过泛型尖括号内的内容，因此 `class Foo<T extends Bar>`
+ * 不会把类型参数上界误认为父类。
+ */
+function parseTypeHierarchy(text: string): TypeHierarchy {
+  const normalized = normalizeWhitespace(text);
+  const hierarchy: TypeHierarchy = { extends: [], implements: [] };
+  let angleDepth = 0;
+  let keyword: keyof TypeHierarchy | null = null;
+  let buffer = "";
+
+  const flush = () => {
+    if (!keyword) return;
+    hierarchy[keyword].push(...splitTypeList(buffer));
+    buffer = "";
+  };
+
+  for (let index = 0; index < normalized.length; index += 1) {
+    const char = normalized[index];
+
+    if (char === "<") {
+      angleDepth += 1;
+      if (keyword) buffer += char;
+      continue;
+    }
+
+    if (char === ">") {
+      angleDepth = Math.max(0, angleDepth - 1);
+      if (keyword) buffer += char;
+      continue;
+    }
+
+    if (angleDepth === 0) {
+      if (char === "{" || char === ";") {
+        flush();
+        keyword = null;
+        break;
+      }
+
+      const remaining = normalized.slice(index);
+      if (
+        remaining.startsWith("extends") &&
+        isTypeNameBoundary(normalized[index - 1]) &&
+        isTypeNameBoundary(normalized[index + "extends".length])
+      ) {
+        flush();
+        keyword = "extends";
+        index += "extends".length - 1;
+        continue;
+      }
+
+      if (
+        remaining.startsWith("implements") &&
+        isTypeNameBoundary(normalized[index - 1]) &&
+        isTypeNameBoundary(normalized[index + "implements".length])
+      ) {
+        flush();
+        keyword = "implements";
+        index += "implements".length - 1;
+        continue;
+      }
+    }
+
+    if (keyword) buffer += char;
+  }
+
+  flush();
+  return hierarchy;
+}
+
+function extractInterfaceNotes($: cheerio.CheerioAPI): string[] {
+  const interfaces: string[] = [];
+
+  $("dt").each((_index, dt) => {
+    const label = normalizeNoteLabel($(dt).text());
+    if (
+      label !== "all implemented interfaces" &&
+      label !== "all superinterfaces"
+    ) {
+      return;
+    }
+
+    let node = $(dt).next();
+    while (node.length > 0 && node.prop("tagName")?.toLowerCase() === "dd") {
+      node.find("a").each((_anchorIndex, anchor) => {
+        const value = normalizeWhitespace($(anchor).text());
+        if (value) interfaces.push(value);
+      });
+      node = node.next();
+    }
+  });
+
+  return uniqueValues(interfaces);
 }
 
 function findClassDescriptionContainer(
@@ -454,7 +607,7 @@ function extractMemberDoc(
   container.find("dl.notes dt:contains('Parameters'), dl dt:contains('Parameters')").each((_i, dt) => {
     let dd = $(dt).next("dd");
     while (dd.length > 0 && dd.prop("tagName")?.toLowerCase() === "dd") {
-      const text = dd.text().trim();
+      const text = normalizeWhitespace(dd.text());
       const dashIdx = text.indexOf(" - ");
       if (dashIdx > 0) {
         parameters.push({
@@ -477,7 +630,7 @@ function extractMemberDoc(
   let returns: string | undefined;
   const returnsDt = container.find("dl.notes dt:contains('Returns'), dl dt:contains('Returns')").first();
   if (returnsDt.length > 0) {
-    returns = returnsDt.next("dd").text().trim() || undefined;
+    returns = normalizeWhitespace(returnsDt.next("dd").text()) || undefined;
   }
 
   // 异常
@@ -486,9 +639,13 @@ function extractMemberDoc(
     let dd = $(dt).next("dd");
     while (dd.length > 0 && dd.prop("tagName")?.toLowerCase() === "dd") {
       const typeEl = dd.find("code, a").first();
-      const type = typeEl.text().trim();
-      const desc = dd.text().trim().replace(type, "").replace(/^\s*-\s*/, "").trim();
-      if (type) throws.push({ type, description: desc });
+      const type = normalizeWhitespace(typeEl.text());
+      const fullText = normalizeWhitespace(dd.text());
+      let description = type && fullText.startsWith(type)
+        ? fullText.substring(type.length)
+        : fullText.replace(type, "");
+      description = description.replace(/^\s*[-–—]\s*/, "").trim();
+      if (type) throws.push({ type, description });
       const next = dd.next();
       if (next.prop("tagName")?.toLowerCase() === "dd") {
         dd = next;
@@ -611,5 +768,205 @@ export function parseSearchIndex(
       description,
       ...(qualifiedName ? { qualifiedName } : {}),
     };
+  });
+}
+
+// ─── 旧版 index-all.html 解析 ───
+
+const TYPE_TITLE_PATTERN =
+  /^(?:class|interface|enum|annotation type|exception|record)\s+in\s+(.+)$/i;
+
+function isTypeTitle(title: string | undefined): boolean {
+  return Boolean(title && TYPE_TITLE_PATTERN.test(normalizeWhitespace(title)));
+}
+
+function packageFromTitle(title: string | undefined): string | undefined {
+  if (!title) return undefined;
+  const match = TYPE_TITLE_PATTERN.exec(normalizeWhitespace(title));
+  return match?.[1]?.trim() || undefined;
+}
+
+function qualifiedNameFromHref(href: string | undefined): string | undefined {
+  if (!href) return undefined;
+
+  const path = href.split("#")[0];
+  if (!path || /^[a-z][a-z0-9+.-]*:/i.test(path)) return undefined;
+
+  const parts = path.replace(/\.html?$/i, "").split("/").filter(Boolean);
+  if (parts.length < 2) return undefined;
+  return parts.join(".");
+}
+
+function memberOwnerQualifiedName(
+  $: cheerio.CheerioAPI,
+  dt: cheerio.Cheerio<AnyNode>,
+  href: string | undefined
+): string | undefined {
+  const ownerLink = dt
+    .find("a[title]")
+    .filter((_index, element) => isTypeTitle($(element).attr("title")))
+    .last();
+
+  if (ownerLink.length > 0) {
+    const packageName = packageFromTitle(ownerLink.attr("title"));
+    const ownerName = normalizeWhitespace(ownerLink.text());
+    if (packageName && ownerName) {
+      return `${packageName}.${ownerName}`;
+    }
+  }
+
+  return qualifiedNameFromHref(href);
+}
+
+function typeQualifiedName(
+  $: cheerio.CheerioAPI,
+  dt: cheerio.Cheerio<AnyNode>,
+  label: string,
+  href: string | undefined
+): string | undefined {
+  const titleLink = dt
+    .find("a[title]")
+    .filter((_index, element) => isTypeTitle($(element).attr("title")))
+    .first();
+
+  if (titleLink.length > 0) {
+    const packageName = packageFromTitle(titleLink.attr("title"));
+    if (packageName && label) {
+      return `${packageName}.${label}`;
+    }
+  }
+
+  return qualifiedNameFromHref(href);
+}
+
+function entryDescription(
+  $: cheerio.CheerioAPI,
+  dt: cheerio.Cheerio<AnyNode>
+): string | undefined {
+  const dd = dt.next("dd");
+  if (dd.length === 0) return undefined;
+
+  const block = dd.find("div.block").first();
+  const text = normalizeWhitespace((block.length > 0 ? block : dd).text());
+  if (!text) return undefined;
+
+  return text.length > 200 ? `${text.slice(0, 197)}...` : text;
+}
+
+/**
+ * 解析旧版 JavaDoc 的 index-all.html，提取类型、成员和包条目。
+ * 旧版布局（如 JDK 8 生成的 JavaDoc）没有 *-search-index.js。
+ */
+export function parseIndexAllPage(html: string): SearchResult[] {
+  const $ = cheerio.load(html);
+  const results: SearchResult[] = [];
+
+  $("dl dt").each((_index, dt) => {
+    const $dt = $(dt);
+    const description = entryDescription($, $dt);
+
+    const memberLink = $dt.find("span.memberNameLink a").first();
+    if (memberLink.length > 0) {
+      const label = normalizeWhitespace(memberLink.text());
+      const url = memberLink.attr("href") ?? "";
+      if (!label) return;
+
+      const qualifiedName = memberOwnerQualifiedName($, $dt, url);
+      results.push({
+        category: "member",
+        label,
+        url,
+        ...(description ? { description } : {}),
+        ...(qualifiedName ? { qualifiedName } : {}),
+      });
+      return;
+    }
+
+    const typeNameSpan = $dt.find("span.typeNameLink").first();
+    if (typeNameSpan.length > 0) {
+      const typeLink = typeNameSpan.closest("a");
+      const label = normalizeWhitespace(typeNameSpan.text());
+      const url =
+        typeLink.attr("href") ?? $dt.find("a").first().attr("href") ?? "";
+      if (!label) return;
+
+      const qualifiedName = typeQualifiedName($, $dt, label, url);
+      results.push({
+        category: "type",
+        label,
+        url,
+        ...(description ? { description } : {}),
+        ...(qualifiedName ? { qualifiedName } : {}),
+      });
+      return;
+    }
+
+    const packageLink = $dt.find('a[href$="package-summary.html"]').first();
+    const dtText = normalizeWhitespace($dt.text());
+    if (packageLink.length > 0 && /-\s*package\b/i.test(dtText)) {
+      const label = normalizeWhitespace(packageLink.text());
+      const url = packageLink.attr("href") ?? "";
+      if (!label) return;
+
+      results.push({
+        category: "package",
+        label,
+        url,
+        ...(description ? { description } : {}),
+      });
+      return;
+    }
+
+    // 兼容其他 index-all.html 变体：成员链接带锚点，类型链接指向 .html。
+    const firstLink = $dt.find("a").first();
+    const href = firstLink.attr("href") ?? "";
+    const label = normalizeWhitespace(firstLink.text());
+    if (!label) return;
+
+    if (href.includes("#")) {
+      const qualifiedName = qualifiedNameFromHref(href);
+      results.push({
+        category: "member",
+        label,
+        url: href,
+        ...(description ? { description } : {}),
+        ...(qualifiedName ? { qualifiedName } : {}),
+      });
+      return;
+    }
+
+    if (/package-summary\.html$/i.test(href)) {
+      results.push({
+        category: "package",
+        label,
+        url: href,
+        ...(description ? { description } : {}),
+      });
+      return;
+    }
+
+    if (href) {
+      const qualifiedName = typeQualifiedName($, $dt, label, href);
+      results.push({
+        category: "type",
+        label,
+        url: href,
+        ...(description ? { description } : {}),
+        ...(qualifiedName ? { qualifiedName } : {}),
+      });
+    }
+  });
+
+  const seen = new Set<string>();
+  return results.filter((result) => {
+    const key = [
+      result.category,
+      result.qualifiedName ?? "",
+      result.label,
+      result.url,
+    ].join("\u0000");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
 }

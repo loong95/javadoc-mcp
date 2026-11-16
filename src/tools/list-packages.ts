@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NotFoundError } from "../errors.js";
 import { readEntry } from "../javadoc/jar-reader.js";
 import { parsePackageList } from "../javadoc/parser.js";
 import type { MavenCoordinate } from "../types.js";
@@ -20,12 +21,17 @@ export async function listPackages(
     content = await readEntry(coord, "package-list");
   }
   if (!content) {
-    return "No package list found in javadoc JAR.";
+    throw new NotFoundError(
+      `No package list found in the JavaDoc JAR for ${coord.groupId}:${coord.artifactId}:${coord.version}. ` +
+        "The artifact may not publish a usable JavaDoc JAR."
+    );
   }
 
   const packages = parsePackageList(content);
   if (packages.length === 0) {
-    return "No packages found.";
+    throw new NotFoundError(
+      `No packages found in the JavaDoc JAR for ${coord.groupId}:${coord.artifactId}:${coord.version}.`
+    );
   }
 
   return `Found ${packages.length} package(s):\n\n${packages.join("\n")}`;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NotFoundError } from "../errors.js";
 import { readEntry } from "../javadoc/jar-reader.js";
 import { parsePackageSummary } from "../javadoc/parser.js";
 import type { MavenCoordinate } from "../types.js";
@@ -19,12 +20,15 @@ export async function listClasses(
 
   const html = await readEntry(coord, entryPath);
   if (!html) {
-    return `Package summary not found: ${params.packageName}. Check the package name or use list_packages to see available packages.`;
+    throw new NotFoundError(
+      `Package summary not found: ${params.packageName}. ` +
+        "Verify the package name or list the artifact's packages first."
+    );
   }
 
   const classes = parsePackageSummary(html);
   if (classes.length === 0) {
-    return `No classes found in package ${params.packageName}.`;
+    throw new NotFoundError(`No classes found in package ${params.packageName}.`);
   }
 
   // 按 kind 分组

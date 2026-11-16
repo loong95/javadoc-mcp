@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { NotFoundError } from "../errors.js";
 import { readEntry } from "../javadoc/jar-reader.js";
 import { parseMemberDetail } from "../javadoc/parser.js";
-import type { MavenCoordinate } from "../types.js";
+import type { MavenCoordinate, MemberDoc } from "../types.js";
 
 export const getMemberSchema = z.object({
   groupId: z.string().describe("Maven Group ID"),
@@ -20,14 +21,24 @@ export async function getMember(
 
   const html = await readEntry(coord, entryPath);
   if (!html) {
-    return `Class not found: ${params.className}. Check the class name or use list_classes to see available types.`;
+    throw new NotFoundError(
+      `Class not found: ${params.className}. ` +
+        "Verify the fully qualified class name or list the package's classes first."
+    );
   }
 
   const docs = parseMemberDetail(html, params.memberName);
   if (docs.length === 0) {
-    return `Member '${params.memberName}' not found in ${params.className}. Use get_class to see available members.`;
+    throw new NotFoundError(
+      `Member '${params.memberName}' not found in ${params.className}. ` +
+        "Check the member name or inspect the class overview first."
+    );
   }
 
+  return renderMemberDocumentation(docs);
+}
+
+export function renderMemberDocumentation(docs: MemberDoc[]): string {
   const lines: string[] = [];
   for (const doc of docs) {
     lines.push(`## ${doc.name}\n`);
@@ -49,7 +60,7 @@ export async function getMember(
     if (doc.parameters && doc.parameters.length > 0) {
       lines.push("**Parameters**:\n");
       for (const p of doc.parameters) {
-        lines.push(`- \`${p.name}\` — ${p.description}`);
+        lines.push(p.description ? `- \`${p.name}\` — ${p.description}` : `- \`${p.name}\``);
       }
       lines.push("");
     }
@@ -61,7 +72,7 @@ export async function getMember(
     if (doc.throws && doc.throws.length > 0) {
       lines.push("**Throws**:\n");
       for (const t of doc.throws) {
-        lines.push(`- \`${t.type}\` — ${t.description}`);
+        lines.push(t.description ? `- \`${t.type}\` — ${t.description}` : `- \`${t.type}\``);
       }
       lines.push("");
     }

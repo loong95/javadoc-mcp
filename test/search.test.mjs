@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 const {
   matchesSearchResult,
+  renderSearchResponse,
   renderSearchResultLine,
 } = await import('../dist/tools/search.js');
 
@@ -71,4 +72,50 @@ test('renderSearchResultLine includes the full class name for type and member re
     }),
     '- [member] **join(Object[], String)** — org.apache.commons.lang3.StringUtils'
   );
+});
+
+test('renderSearchResponse reports the total and lists only the requested page', () => {
+  const results = [
+    {
+      category: 'type',
+      label: 'Widget',
+      qualifiedName: 'com.example.Widget',
+      url: 'com/example/Widget.html',
+    },
+    {
+      category: 'member',
+      label: 'run()',
+      qualifiedName: 'com.example.Widget',
+      url: 'com/example/Widget.html#run--',
+    },
+    {
+      category: 'package',
+      label: 'com.example',
+      url: 'com/example/package-summary.html',
+    },
+  ];
+
+  const rendered = renderSearchResponse(3, results.slice(1), 1, 2);
+  assert.match(rendered, /^Found 3 result\(s\); showing 2-3\./);
+  assert.equal(rendered.split('\n').filter((line) => line.startsWith('- ')).length, 2);
+  assert.doesNotMatch(rendered, /More results available/);
+});
+
+test('renderSearchResponse points to the next offset when results are truncated', () => {
+  const rendered = renderSearchResponse(
+    1120,
+    [
+      {
+        category: 'member',
+        label: 'get()',
+        qualifiedName: 'com.example.Widget',
+        url: 'com/example/Widget.html#get--',
+      },
+    ],
+    0,
+    1
+  );
+
+  assert.match(rendered, /^Found 1120 result\(s\); showing 1-1\./);
+  assert.match(rendered, /--offset 1 --limit 1/);
 });

@@ -164,9 +164,9 @@ export const toolDefinitions = [
     name: "search",
     cliName: "search",
     description:
-      "Search JavaDoc for types, members, or packages matching a query string.",
+      "Search JavaDoc for types, members, or packages matching a query string. Supports both modern search indexes and classic index-all.html layouts; use limit/offset to page through broad queries.",
     schema: searchSchema,
-    handler: search as ToolDefinition["handler"],
+    handler: search as unknown as ToolDefinition["handler"],
     options: [
       {
         flag: "group-id",
@@ -196,6 +196,16 @@ export const toolDefinitions = [
         flag: "category",
         key: "category",
         description: "Optional filter: type, member, or package",
+      },
+      {
+        flag: "limit",
+        key: "limit",
+        description: "Maximum number of results to return (default 30, max 200)",
+      },
+      {
+        flag: "offset",
+        key: "offset",
+        description: "Number of matching results to skip (default 0)",
       },
     ],
   },

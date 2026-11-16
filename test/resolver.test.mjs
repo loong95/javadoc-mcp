@@ -8,6 +8,7 @@ const {
   extractLocalRepositoryPath,
   getClassifierJarPath,
   getMavenInvocation,
+  summarizeMavenFailure,
 } = await import('../dist/javadoc/resolver.js');
 
 test('extractLocalRepositoryPath ignores commented example values in settings.xml', () => {
@@ -120,5 +121,32 @@ test('formatProcessError includes child process stdout and stderr when present',
       'stderr:',
       'No plugin found for prefix dependency',
     ].join('\n')
+  );
+});
+
+test('summarizeMavenFailure returns one short reason instead of the full Maven log', () => {
+  const reason = summarizeMavenFailure({
+    code: 1,
+    stdout: 'Downloading from central: https://repo.maven.apache.org/maven2\n'.repeat(100),
+    stderr:
+      '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-dependency-plugin:3.7.0:get (default-cli) on project standalone-pom: Couldn\'t download artifact: The following artifacts could not be resolved: org.example:missing:jar:javadoc:1.0 (absent): Could not find artifact org.example:missing:jar:javadoc:1.0 in central (https://repo.maven.apache.org/maven2)\n',
+  });
+
+  assert.match(reason, /Could not find artifact org\.example:missing:jar:javadoc:1\.0/);
+  assert.ok(reason.length < 300);
+  assert.doesNotMatch(reason, /Downloading from central/);
+});
+
+test('summarizeMavenFailure reports a missing mvn executable', () => {
+  assert.match(
+    summarizeMavenFailure({ code: 'ENOENT' }),
+    /Maven executable 'mvn' was not found on PATH/
+  );
+});
+
+test('summarizeMavenFailure does not expose execFile stdout on unknown failures', () => {
+  assert.equal(
+    summarizeMavenFailure(new Error('Command failed: mvn dependency:get\n[ERROR] huge output')),
+    'Maven exited with a non-zero status.'
   );
 });

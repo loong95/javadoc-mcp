@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NotFoundError } from "../errors.js";
 import { readEntry } from "../javadoc/jar-reader.js";
 import { parseClassPage } from "../javadoc/parser.js";
 import { parseClassSourceDoc } from "../javadoc/source-parser.js";
@@ -21,7 +22,10 @@ export async function getClass(
 
   const html = await readEntry(coord, entryPath);
   if (!html) {
-    return `Class not found: ${params.className}. Check the class name or use list_classes to see available types.`;
+    throw new NotFoundError(
+      `Class not found: ${params.className}. ` +
+        "Verify the fully qualified class name or list the package's classes first."
+    );
   }
 
   const doc = parseClassPage(html);

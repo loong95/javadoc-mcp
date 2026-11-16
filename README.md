@@ -14,7 +14,7 @@
 | `list_classes` | 列出包中的类、接口、枚举、注解、异常、record |
 | `get_class` | 获取类概览文档（签名、描述、成员摘要） |
 | `get_member` | 获取方法/字段的完整文档（参数、返回值、异常等） |
-| `search` | 按关键词搜索类型、成员或包；`category` 可省略，`type/member` 结果会显示完整类名并支持完整限定名查询 |
+| `search` | 按关键词搜索类型、成员或包；`category` 可省略，`type/member` 结果会显示完整类名并支持完整限定名查询；兼容新版 search-index 与 JDK 8 的 `index-all.html` 布局，支持 `limit`/`offset` 分页 |
 
 ## 运行要求
 
@@ -22,6 +22,19 @@
 - Maven (`mvn` 需要在 `PATH` 中可用)
 
 服务会优先读取本地 Maven 仓库中的 JavaDoc JAR；如果缺失，则通过 `mvn dependency:get` 拉取对应的 `-javadoc.jar`。
+
+## 网络与耗时
+
+- 本地 `~/.m2/repository` 没有对应的 `-javadoc.jar` 时，首次查询会调用 Maven 下载，需要网络；冷启动实测约 20–60 秒。
+- `get-class` 在 JavaDoc 缺少 author/since/see-also 等信息时，可能还会解析 `-sources.jar`，从而触发额外的 Maven 下载。
+- JAR 已缓存后，单次 CLI 调用通常约 1–3 秒。每次 CLI 调用都是新进程，且没有持久化索引缓存，因此会重新打开并解析 JAR。
+
+## 退出码
+
+- `0`：成功。
+- `1`：参数错误、坐标或 javadoc classifier 不存在、类/成员/包不存在、搜索无结果，或 JavaDoc JAR 中没有可用索引。
+
+错误信息输出到 stderr；Maven 解析失败时只输出一句简短原因，不会打印完整 Maven 日志。
 
 ## 安装
 
@@ -167,7 +180,9 @@ javadoc-cli search \
   --artifact-id commons-lang3 \
   --version 3.14.0 \
   --query String \
-  --category type
+  --category type \
+  --limit 20 \
+  --offset 0
 ```
 
 ### MCP
@@ -187,8 +202,8 @@ javadoc-cli search \
 4. get_member(..., className="org.apache.commons.lang3.StringUtils", memberName="join")
    → 查看 join 方法的完整文档
 
-5. search(..., query="String", category="type")
-   → 搜索名称或完整类名含 "String" 的类型
+5. search(..., query="String", category="type", limit=20, offset=0)
+   → 搜索名称或完整类名含 "String" 的类型，并分页返回
 
 6. search(..., query="org.apache.commons.lang3.StringUtils.join")
    → 在未指定 `category` 时跨类型/成员/包搜索，按完整成员引用查找成员
@@ -198,7 +213,7 @@ javadoc-cli search \
 
 JavaDoc JAR 直接使用 Maven 本地仓库中的文件，默认路径为 `~/.m2/repository`。如果 `~/.m2/settings.xml` 中配置了 `<localRepository>`，则使用该路径。
 
-如需重新拉取某个文档，可删除对应坐标下的 `*-javadoc.jar` 后再次调用工具。
+如需重新拉取某个文档，可删除对应坐标下的 `*-javadoc.jar` 后再次调用工具。`javadoc-mcp` 不维护持久化索引缓存；MCP 服务进程内会缓存已打开的 ZIP，但新进程或重启后会重新解析。
 
 ## 技术栈
 

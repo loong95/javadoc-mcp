@@ -33,6 +33,47 @@ test('parseCliArgv parses search command options', () => {
   });
 });
 
+test('parseCliArgv parses search pagination options', () => {
+  const parsed = parseCliArgv([
+    'search',
+    '--group-id',
+    'org.apache.commons',
+    '--artifact-id',
+    'commons-lang3',
+    '--version',
+    '3.14.0',
+    '--query',
+    'get',
+    '--limit',
+    '10',
+    '--offset',
+    '20',
+  ]);
+
+  assert.equal(parsed.kind, 'run');
+  assert.equal(parsed.params.limit, 10);
+  assert.equal(parsed.params.offset, 20);
+});
+
+test('parseCliArgv rejects an invalid search limit', () => {
+  const parsed = parseCliArgv([
+    'search',
+    '--group-id',
+    'org.apache.commons',
+    '--artifact-id',
+    'commons-lang3',
+    '--version',
+    '3.14.0',
+    '--query',
+    'get',
+    '--limit',
+    '0',
+  ]);
+
+  assert.equal(parsed.kind, 'error');
+  assert.match(parsed.message, /limit/i);
+});
+
 test('parseCliArgv accepts MCP-style command aliases', () => {
   const parsed = parseCliArgv([
     'list_packages',

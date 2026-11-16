@@ -1,7 +1,11 @@
 import { z } from "zod";
+import { NotFoundError, ToolError } from "../errors.js";
 import { readEntry } from "../javadoc/jar-reader.js";
-import { parseSearchIndex } from "../javadoc/parser.js";
+import { parseIndexAllPage, parseSearchIndex } from "../javadoc/parser.js";
 import type { MavenCoordinate, SearchResult } from "../types.js";
+
+const DEFAULT_LIMIT = 30;
+const MAX_LIMIT = 200;
 
 export const searchSchema = z.object({
   groupId: z.string().describe("Maven Group ID"),
@@ -12,15 +16,30 @@ export const searchSchema = z.object({
     .enum(["type", "member", "package"])
     .optional()
     .describe("Filter by category: type, member, or package"),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_LIMIT)
+    .optional()
+    .describe(`Maximum number of results to return (default ${DEFAULT_LIMIT}, max ${MAX_LIMIT})`),
+  offset: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("Number of matching results to skip (default 0)"),
 });
 
-const SEARCH_INDEX_FILES: { file: string; category: SearchResult["category"] }[] = [
-  { file: "type-search-index.js", category: "type" },
-  { file: "member-search-index.js", category: "member" },
-  { file: "package-search-index.js", category: "package" },
-];
+type SearchCategory = SearchResult["category"];
 
-const MAX_RESULTS = 30;
+const SEARCH_INDEX_FILES: Record<SearchCategory, string> = {
+  type: "type-search-index.js",
+  member: "member-search-index.js",
+  package: "package-search-index.js",
+};
+
+const SEARCH_CATEGORIES = Object.keys(SEARCH_INDEX_FILES) as SearchCategory[];
 
 export function matchesSearchResult(
   result: SearchResult,
@@ -83,39 +102,118 @@ function matchesMemberSearchResult(
   );
 }
 
+function dedupeResults(results: SearchResult[]): SearchResult[] {
+  const seen = new Set<string>();
+  return results.filter((result) => {
+    const key = [
+      result.category,
+      result.qualifiedName ?? "",
+      result.label,
+      result.url,
+    ].join("\u0000");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function loadSearchCatalog(
+  coord: MavenCoordinate,
+  category: SearchCategory | undefined
+): Promise<SearchResult[]> {
+  const requestedCategories = category ? [category] : SEARCH_CATEGORIES;
+  const results: SearchResult[] = [];
+  const unavailableCategories: SearchCategory[] = [];
+
+  for (const requestedCategory of requestedCategories) {
+    const content = await readEntry(coord, SEARCH_INDEX_FILES[requestedCategory]);
+    if (content === null) {
+      unavailableCategories.push(requestedCategory);
+      continue;
+    }
+
+    const items = parseSearchIndex(content, requestedCategory);
+    if (items.length === 0) {
+      // 文件存在但无法解析出条目时也走旧版回退，避免静默假阴性。
+      unavailableCategories.push(requestedCategory);
+      continue;
+    }
+
+    results.push(...items);
+  }
+
+  if (unavailableCategories.length > 0) {
+    const indexAll = await readEntry(coord, "index-all.html");
+    if (indexAll === null) {
+      const missingFiles = unavailableCategories
+        .map((missingCategory) => SEARCH_INDEX_FILES[missingCategory])
+        .join(", ");
+      throw new ToolError(
+        `No usable search index found in the JavaDoc JAR for ${coord.groupId}:${coord.artifactId}:${coord.version}. ` +
+          `Missing or unreadable ${missingFiles}, and no index-all.html fallback. ` +
+          `The artifact may not publish a searchable JavaDoc JAR.`
+      );
+    }
+
+    results.push(
+      ...parseIndexAllPage(indexAll).filter((result) =>
+        unavailableCategories.includes(result.category)
+      )
+    );
+  }
+
+  return dedupeResults(results);
+}
+
+export function renderSearchResponse(
+  total: number,
+  page: SearchResult[],
+  offset: number,
+  limit: number
+): string {
+  const start = offset + 1;
+  const end = offset + page.length;
+  const header =
+    offset === 0 && end === total
+      ? `Found ${total} result(s):`
+      : `Found ${total} result(s); showing ${start}-${end}.`;
+
+  const lines: string[] = [`${header}\n`];
+  for (const result of page) {
+    lines.push(renderSearchResultLine(result));
+  }
+
+  if (end < total) {
+    lines.push(
+      `\nMore results available. Use --offset ${end} --limit ${limit} to continue.`
+    );
+  }
+
+  return lines.join("\n");
+}
+
 export async function search(
   params: z.infer<typeof searchSchema>
 ): Promise<string> {
   const coord: MavenCoordinate = params;
+  const offset = params.offset ?? 0;
+  const limit = params.limit ?? DEFAULT_LIMIT;
 
-  const allResults: SearchResult[] = [];
+  const results = await loadSearchCatalog(coord, params.category);
+  const matches = results.filter((result) =>
+    matchesSearchResult(result, params.query)
+  );
 
-  for (const { file, category } of SEARCH_INDEX_FILES) {
-    if (params.category && params.category !== category) continue;
-
-    const content = await readEntry(coord, file);
-    if (!content) continue;
-
-    const items = parseSearchIndex(content, category);
-    for (const item of items) {
-      if (matchesSearchResult(item, params.query)) {
-        allResults.push(item);
-      }
-    }
+  if (matches.length === 0) {
+    throw new NotFoundError(`No results found for '${params.query}'.`);
   }
 
-  if (allResults.length === 0) {
-    return `No results found for '${params.query}'.`;
+  const page = matches.slice(offset, offset + limit);
+  if (page.length === 0) {
+    throw new NotFoundError(
+      `No results found at offset ${offset}; only ${matches.length} result(s) matched '${params.query}'.`
+    );
   }
 
-  const limited = allResults.slice(0, MAX_RESULTS);
-  const lines: string[] = [
-    `Found ${allResults.length} result(s)${allResults.length > MAX_RESULTS ? ` (showing first ${MAX_RESULTS})` : ""}:\n`,
-  ];
-
-  for (const r of limited) {
-    lines.push(renderSearchResultLine(r));
-  }
-
-  return lines.join("\n");
+  return renderSearchResponse(matches.length, page, offset, limit);
 }

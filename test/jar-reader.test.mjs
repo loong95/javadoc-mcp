@@ -8,6 +8,7 @@ const {
   mergeClassDocMetadata,
   renderClassDocumentation,
 } = await import('../dist/tools/get-class.js');
+const { renderMemberDocumentation } = await import('../dist/tools/get-member.js');
 
 test('resolveEntryName prefers an exact JAR entry match', () => {
   const entryName = resolveEntryName(
@@ -57,6 +58,64 @@ test('parsePackageSummary reads legacy rows with th.colFirst', () => {
       description: 'Interface used to interact with the persistence context.',
     },
   ]);
+});
+
+test('parseClassPage reads the superclass from a classic JavaDoc signature', () => {
+  const doc = parseClassPage(`
+    <div class="contentContainer">
+      <ul class="inheritance">
+        <li>java.lang.Object</li>
+        <li><ul class="inheritance">
+          <li>org.springframework.http.client.support.HttpAccessor</li>
+          <li><ul class="inheritance">
+            <li>org.springframework.http.client.support.InterceptingHttpAccessor</li>
+            <li><ul class="inheritance"><li>org.springframework.web.client.RestTemplate</li></ul></li>
+          </ul></li>
+        </ul></li>
+      </ul>
+      <div class="description">
+        <ul class="blockList"><li class="blockList">
+          <dl><dt>All Implemented Interfaces:</dt><dd><a href="RestOperations.html">RestOperations</a></dd></dl>
+          <pre>public class <span class="typeNameLabel">RestTemplate</span>
+  extends <a href="../../../../org/springframework/http/client/support/InterceptingHttpAccessor.html">InterceptingHttpAccessor</a>
+  implements <a href="RestOperations.html">RestOperations</a></pre>
+          <div class="block">Synchronous client to perform HTTP requests.</div>
+        </li></ul>
+      </div>
+    </div>
+  `);
+
+  assert.equal(doc.superClass, 'InterceptingHttpAccessor');
+  assert.deepEqual(doc.interfaces, ['RestOperations']);
+});
+
+test('parseClassPage keeps implements out of the Extends field in modern signatures', () => {
+  const doc = parseClassPage(`
+    <section class="class-description" id="class-description">
+      <div class="type-signature">
+        <span class="modifiers">public class </span><span class="element-name type-name-label">RestTemplate</span>
+        <span class="extends-implements">extends <a href="InterceptingHttpAccessor.html">InterceptingHttpAccessor</a>
+        implements <a href="RestOperations.html">RestOperations</a></span>
+      </div>
+      <dl class="notes"><dt>All Implemented Interfaces:</dt><dd><code><a href="RestOperations.html">RestOperations</a></code></dd></dl>
+      <div class="block">Synchronous client to perform HTTP requests.</div>
+    </section>
+  `);
+
+  assert.equal(doc.superClass, 'InterceptingHttpAccessor');
+  assert.deepEqual(doc.interfaces, ['RestOperations']);
+});
+
+test('parseClassPage ignores type-parameter bounds when finding the superclass', () => {
+  const doc = parseClassPage(`
+    <div class="description">
+      <pre>public class Widget&lt;T extends Comparable&lt;T&gt;&gt; extends BaseWidget&lt;T&gt; implements Runnable</pre>
+      <div class="block">A widget.</div>
+    </div>
+  `);
+
+  assert.equal(doc.superClass, 'BaseWidget<T>');
+  assert.deepEqual(doc.interfaces, ['Runnable']);
 });
 
 test('parseClassPage reads class-level metadata from section.class-description', () => {
@@ -136,4 +195,20 @@ test('renderClassDocumentation includes merged class-level metadata', () => {
   assert.match(rendered, /\*\*Since\*\*: 1\.4\.0/);
   assert.match(rendered, /\*\*See Also\*\*: MockitoPostProcessor/);
   assert.match(rendered, /\*\*Deprecated\*\*: since 3\.4\.0/);
+});
+
+test('renderMemberDocumentation omits empty parameter and throws descriptions', () => {
+  const rendered = renderMemberDocumentation([
+    {
+      name: 'getForObject',
+      signature: 'T getForObject(String url, Class<T> responseType)',
+      description: '',
+      parameters: [{ name: 'url', description: '' }],
+      throws: [{ type: 'RestClientException', description: '' }],
+    },
+  ]);
+
+  assert.match(rendered, /^- `url`$/m);
+  assert.match(rendered, /^- `RestClientException`$/m);
+  assert.doesNotMatch(rendered, /`RestClientException` —/);
 });

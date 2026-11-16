@@ -16,14 +16,29 @@ for (const tool of toolDefinitions) {
     tool.name,
     tool.description,
     tool.schema.shape,
-    async (params: unknown) => ({
-      content: [
-        {
-          type: "text" as const,
-          text: await tool.handler(params as Record<string, string>),
-        },
-      ],
-    })
+    async (params: unknown) => {
+      try {
+        const text = await tool.handler(params as Record<string, string>);
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text,
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: error instanceof Error ? error.message : String(error),
+            },
+          ],
+          isError: true,
+        };
+      }
+    }
   );
 }
 
